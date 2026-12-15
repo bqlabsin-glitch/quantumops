@@ -1,0 +1,51 @@
+name: Release reviewed frontend
+run-name: BQ Labs production • PR 9 • 152d190
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bqlabs-production
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.repository == 'bqlabsin-glitch/quantumops' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 152d190d78fcb78a11400d60706dda3da31f8493
+          persist-credentials: false
+      - working-directory: frontend
+        run: |
+          echo '6337b5781076fd0942c51c10f04e4eab097f804165f977e1bb7c30bf37417d70  src/App.jsx' | sha256sum -c -
+          npm install --ignore-scripts --no-fund --no-audit
+          npm run build
+          python3 -m venv "$RUNNER_TEMP/qa"
+          source "$RUNNER_TEMP/qa/bin/activate"
+          pip install playwright==1.51.0
+          playwright install chromium
+          python tests/recovery.py
+  publish:
+    needs: verify
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Request the fixed release and wait for health checks
+        env:
+          KEY: ${{ secrets.RELEASE_KEY }}
+          HOST: ${{ secrets.RELEASE_HOST }}
+          PIN: ${{ secrets.RELEASE_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          test -n "$KEY" && test -n "$PIN" || exit 1
+          [[ "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$KEY" > "$dir/key"
+          printf '%s\n' "$PIN" > "$dir/hosts"
+          unset KEY PIN
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key" "bhairav-deploy@$HOST" release-152d190
