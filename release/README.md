@@ -1,15 +1,19 @@
-# First mobile release for PR 9
+# PR 9 static deployment pilot
 
-This manual job supports only the existing Vite bind mount serving /src/App.jsx at bqlabs.in. Confirm the live deployment layout and a working backup before enabling it. Other hosting layouts need a separate review. No backend, migrations, container restart or GitHub merge of PR 9 is performed. The server checkout will show one modified file. Reconcile it before the next release.
+This release replaces only the Nginx-served frontend. No server checkout edits, Docker changes, migrations or Chromium installation. The workflow builds 152d190d78fcb78a11400d60706dda3da31f8493 with the release lockfile, tests offline, then streams the three pinned files over SSH. The server checks their exact lengths and hashes. No archive extraction. Old HTML can still load its previous script.
 
-1. Configure a GitHub environment named production. Select main as the sole deployment branch, require Raj as reviewer and disable administrator bypass. If Raj launches and approves the same run, leave prevention of self-review off. Protect main and review workflow edits before merging. Never use repository-wide secrets for this job.
-2. Using a trusted hosting console, verify the existing non-root deploy account can run sandboxed headless Chromium, read the base commit and write the bind-mounted file. Confirm the HTTPS hostname points at this server. Install the reviewed release/frontend.sh outside the checkout at /usr/local/libexec/bqlabs-frontend with root ownership and mode 755. Review the file before installing.
-3. Generate a dedicated Ed25519 key pair securely. Store the private key only in the production environment as RELEASE_KEY. Add only its public key to the deploy account’s authorized_keys on a single line prefixed with the following options and a space.
+## One-time prerequisites
+
+1. Confirm both active Nginx roots for bqlabs.in point to /var/www/bqlabs/releases/recovery-20261213-3b22b49. Verify ownership, access through symlinks, current asset paths, available space and any additional public files before switching. Preserve the entire old directory. Stop for other layouts or unexpected files.
+2. In a trusted server console, create a new deploy-account-owned /var/www/bqlabs/live directory with mode 755. Its current symlink must initially point to the absolute old directory. Back up the active site configuration outside Nginx include paths. Change only those two roots to /var/www/bqlabs/live/current. Validate with sudo nginx -t before reloading Nginx. Verify the existing HTML and both assets remain byte-identical over HTTPS. On failure restore the config backup, validate and reload. No Docker restart.
+3. Install the reviewed release/frontend.sh as root-owned /usr/local/libexec/bqlabs-frontend with mode 755. The SSH account must be unprivileged with write access to live, read access to the old release and access to python3, curl, timeout, flock and standard Ubuntu utilities. No sudo inside the helper.
+4. Use a new dedicated Ed25519 key. Add its public key to the deploy account's authorized_keys prefixed by the following options and a space.
 
        restrict,command="/usr/local/libexec/bqlabs-frontend"
 
-4. Set RELEASE_HOST to the verified SSH hostname on port 22. Set RELEASE_KNOWN_HOSTS to that hostname, a space and the server's Ed25519 public host key verified through the provider console. Never paste private keys into issues, logs or chat.
-5. Rehearse from a local PR 9 checkout with the release folder available. Export the prior file using git show 3b22b496cdf818e987be5bc9fd7e016b38a34e9c:frontend/src/App.jsx > /tmp/previous-app.jsx then run bash release/rehearse.sh /tmp/previous-app.jsx. It mocks Git, browser and networking. Verify separately on the actual staging layout before production.
-6. After the workflow lands on main, open Actions → Release reviewed frontend → Run workflow on main. Review the run, target and fixed SHA 152d190d78fcb78a11400d60706dda3da31f8493 before approving production. Do not approve changed code. Verify sign-in and the four affected screens after release.
+5. Configure production environment secrets RELEASE_HOST (verified port 22 hostname), RELEASE_KNOWN_HOSTS (hostname plus verified server public key from console) and RELEASE_KEY (dedicated private key only). Require Raj's approval, restrict to main, disable admin bypass. Never share credentials in chat, issues or logs. Review changes to main and confirm the target before approving.
+6. Test the layout on staging first. Run bash release/rehearse.sh /path/to/frontend/dist for a synthetic switch test. After the workflow reaches main use Actions → Release reviewed frontend → Run workflow on main. Confirm the fixed candidate and target before approval.
 
-If checks fail after replacement the helper attempts automatic restoration. On power loss, forced termination or failed restoration, verify the previous file hash in the relevant private ~/.release-* backup, restore original atomically to frontend/src/App.jsx and recheck the login form. Remove the dedicated key after this one-release pilot.
+## Recovery
+
+The server compares HTTPS login HTML, JS and CSS with the tested files. Rendering is tested offline only. On failed checks it attempts to restore the original symlink. If interrupted, verify the active link and switch it back manually with a temporary link in live and mv -Tf. Verify login and the original assets. Preserve the old directory. Check real sign-in and affected screens after approval. Revoke the pilot key after use. Later releases need new pinned digests and separate approval.

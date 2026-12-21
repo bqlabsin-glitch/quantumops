@@ -11,22 +11,35 @@ jobs:
   verify:
     if: github.ref == 'refs/heads/main' && github.repository == 'bqlabsin-glitch/quantumops' && github.event.repository.private == false
     runs-on: ubuntu-24.04
+    outputs:
+      bundle: ${{ steps.pack.outputs.bundle }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: 152d190d78fcb78a11400d60706dda3da31f8493
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: release-tools
+          persist-credentials: false
       - working-directory: frontend
         run: |
           echo '6337b5781076fd0942c51c10f04e4eab097f804165f977e1bb7c30bf37417d70  src/App.jsx' | sha256sum -c -
-          npm install --ignore-scripts --no-fund --no-audit
+          cp ../release-tools/release/package-lock.json .
+          npm ci --ignore-scripts --no-fund --no-audit
           npm run build
           python3 -m venv "$RUNNER_TEMP/qa"
           source "$RUNNER_TEMP/qa/bin/activate"
           pip install playwright==1.51.0
           playwright install chromium
           python tests/recovery.py
+          python ../release-tools/release/login.py
+          (cd ../release-tools && bash release/rehearse.sh ../frontend/dist)
+      - id: pack
+        working-directory: frontend/dist
+        run: |
+          echo "bundle=$(cat index.html assets/index-3xBmTUZb.js assets/index-B-QySnWs.css | gzip -n | base64 -w0)" >> "$GITHUB_OUTPUT"
   publish:
     needs: verify
     environment: production
@@ -35,6 +48,7 @@ jobs:
     steps:
       - name: Request the fixed release and wait for health checks
         env:
+          BUNDLE: ${{ needs.verify.outputs.bundle }}
           KEY: ${{ secrets.RELEASE_KEY }}
           HOST: ${{ secrets.RELEASE_HOST }}
           PIN: ${{ secrets.RELEASE_KNOWN_HOSTS }}
@@ -48,4 +62,4 @@ jobs:
           printf '%s\n' "$KEY" > "$dir/key"
           printf '%s\n' "$PIN" > "$dir/hosts"
           unset KEY PIN
-          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key" "bhairav-deploy@$HOST" release-152d190
+          printf %s "$BUNDLE" | base64 -d | gzip -d | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key" "bhairav-deploy@$HOST" release-152d190

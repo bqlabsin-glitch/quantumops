@@ -1,65 +1,67 @@
 #!/bin/bash
 set -euo pipefail
-umask 077
+umask 022
 [[ ${SSH_ORIGINAL_COMMAND:-} == release-152d190 ]] || exit 2
-cd "$HOME/quantumops"
-file=frontend/src/App.jsx
-base=f43775b3870056ef0b80b486577c2eb36a9a6edde8f13c8473966384358c86be
-next=6337b5781076fd0942c51c10f04e4eab097f804165f977e1bb7c30bf37417d70
-exec 9>"$HOME/.frontend-release.lock"
+live=/var/www/bqlabs/live
+old=/var/www/bqlabs/releases/recovery-20261213-3b22b49
+origin=https://bqlabs.in
+cd "$live"
+exec 9>.deploy.lock
 flock -n 9
-[[ -f $file && ! -L $file && -O $file ]]
-check() { echo "$1  $2" | sha256sum -c - >/dev/null; }
-check "$base" "$file"
-git diff --quiet 3b22b496cdf818e987be5bc9fd7e016b38a34e9c -- frontend
-[[ -z $(git ls-files --others --exclude-standard -- frontend/src) ]]
-command -v chromium >/dev/null
-backup=$(mktemp -d "$HOME/.release-XXXXXXXX")
-cp -p "$file" "$backup/original"
-check "$base" "$backup/original"
-temp=$(mktemp frontend/src/.candidate-XXXXXXXX)
+[[ $(readlink -f current) == "$old" && -L current ]]
+work=$(mktemp -d .check.XXXXXXXX)
+new=$(mktemp -d "$live/152d190.XXXXXXXX")
 changed=0
-render() {
-  timeout 18 chromium --headless --disable-gpu --no-first-run --user-data-dir="$backup/browser" --virtual-time-budget=5000 --dump-dom https://bqlabs.in/quantum-ops/login >"$backup/dom" 2>/dev/null &&
-  grep -q 'type="email"' "$backup/dom" && grep -q 'type="password"' "$backup/dom" &&
-  grep -q 'Sign in securely' "$backup/dom"
+switch_release() {
+  ln -s "$1" "$work/link" && mv -Tf "$work/link" current
 }
-health() {
-  curl -fsS --max-time 6 https://bqlabs.in/quantum-ops/login -o "$backup/page" &&
-  grep -q '/src/main.jsx' "$backup/page" &&
-  curl -fsS --max-time 6 https://bqlabs.in/src/App.jsx -o "$backup/served" &&
-  grep -q 'Quantum OPS' "$backup/served"
+probe() {
+  curl -fsS --max-time 6 "$origin/$1" -o "$work/served" &&
+    cmp -s "$work/served" "$2"
 }
-cleanup() {
+restore() {
   rc=$?
   trap - EXIT
   if ((changed)); then
-    echo 'Release failed. Restoring previous file.'
-    cp -p "$backup/original" "$temp" && mv -f "$temp" "$file" && check "$base" "$file" || { echo 'Manual recovery required'; exit 3; }
-    sleep 3
-    health && render && ! grep -q 'Could not confirm the change' "$backup/served" || echo 'Check restored site manually'
+    switch_release "$old" && probe quantum-ops/login "$old/index.html" &&
+      echo 'Previous release restored' || echo 'Manual rollback verification required' >&2
     rc=1
   fi
-  rm -rf "$backup/browser"
-  rm -f "$temp"
+  rm -rf "$work"
+  if ((rc)) && [[ $(readlink -f current) == "$old" ]]; then rm -rf "$new"; fi
   exit "$rc"
 }
-trap cleanup EXIT
+trap restore EXIT
 trap 'exit 1' HUP INT TERM
-health && render || exit 1
-! grep -q 'Could not confirm the change' "$backup/served" || exit 1
-curl -fsS --max-time 25 https://raw.githubusercontent.com/bqlabsin-glitch/quantumops/152d190d78fcb78a11400d60706dda3da31f8493/frontend/src/App.jsx -o "$temp"
-check "$next" "$temp"
-chmod --reference="$file" "$temp"
-check "$base" "$file"
+grep -q '/assets/index-eciBc2G9.js' "$old/index.html"
+probe quantum-ops/login "$old/index.html"
+# Accept only the three reviewed files in fixed order, with no archive paths.
+timeout 40 python3 -c '
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name, size, digest in [
+    ("index.html", 662, "d7de286675d29b72d42e63f4e0311830dc7ec12b6bc1496d48fab775b93bb9e3"),
+    ("assets/index-3xBmTUZb.js", 175706, "88a1a54c7ca47974b9c15d07b3c3cc9b2e4a811caac6aa073569c616727a7a34"),
+    ("assets/index-B-QySnWs.css", 17579, "3182a2b97a6426fef6b8469a80b38d25ad8c89dcb8ae1e9e1acacd0769c6031b"),
+]:
+    data = sys.stdin.buffer.read(size)
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit("Unexpected release bytes")
+    target = root / name
+    target.parent.mkdir(exist_ok=True)
+    target.write_bytes(data)
+if sys.stdin.buffer.read(1):
+    sys.exit("Extra release bytes")
+' "$new"
+# Keep the previous script available for browsers with old HTML.
+cp "$old/assets/index-eciBc2G9.js" "$new/assets/"
+if [[ -f "$old/favicon.svg" ]]; then cp "$old/favicon.svg" "$new/"; fi
+chmod 755 "$new"
+[[ $(readlink -f current) == "$old" ]]
 changed=1
-mv -f "$temp" "$file"
-for attempt in 1 2 3 4; do
-  sleep 3
-  if health && grep -q 'Could not confirm the change' "$backup/served" && check "$next" "$file" && render; then
-    changed=0
-    echo 'Reviewed frontend served successfully'
-    exit 0
-  fi
-done
-exit 1
+switch_release "$new"
+probe quantum-ops/login "$new/index.html"
+probe assets/index-3xBmTUZb.js "$new/assets/index-3xBmTUZb.js"
+probe assets/index-B-QySnWs.css "$new/assets/index-B-QySnWs.css"
+changed=0
+echo 'Verified static release 152d190'

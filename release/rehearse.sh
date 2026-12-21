@@ -1,35 +1,28 @@
 #!/bin/bash
-set -eu
-root=$(pwd)
-export HOME=$(mktemp -d)
-trap 'rm -rf "$HOME"' EXIT
-mkdir -p "$HOME/quantumops/frontend/src" "$HOME/bin"
-export PATH="$HOME/bin:$PATH" SSH_ORIGINAL_COMMAND=release-152d190
-export candidate="$root/frontend/src/App.jsx"
-cat >"$HOME/bin/curl" <<'MOCK'
+# Run from the workflow checkout with the candidate dist as argument.
+set -euo pipefail
+dist=$(realpath "$1")
+sandbox=$(mktemp -d)
+trap 'rm -rf "$sandbox"' EXIT
+mkdir -p "$sandbox/live" "$sandbox/old/assets" "$sandbox/bin"
+echo '/assets/index-eciBc2G9.js' > "$sandbox/old/index.html"
+touch "$sandbox/old/assets/index-eciBc2G9.js"
+ln -s "$sandbox/old" "$sandbox/live/current"
+sed -e "s|^live=.*|live=$sandbox/live|" -e "s|^old=.*|old=$sandbox/old|" release/frontend.sh > "$sandbox/deploy"
+cat > "$sandbox/bin/curl" <<'MOCK'
 #!/bin/bash
-case $4 in
-  *raw.githubusercontent*) cp "$candidate" "$6";;
-  */login) echo '/src/main.jsx' > "$6";;
-  */App.jsx) if [[ $mode == unhealthy ]] && grep -q 'Could not confirm the change' frontend/src/App.jsx; then exit 1; fi; cp frontend/src/App.jsx "$6";;
-  *) exit 2;;
-esac
+path=${4#https://bqlabs.in/}
+[[ $path != quantum-ops/login ]] || path=index.html
+if [[ $path == *.css && $mode == fail ]]; then exit 1; fi
+cp "current/$path" "$6"
 MOCK
-printf '#!/bin/bash\nexit 0\n' > "$HOME/bin/sleep"
-cp "$HOME/bin/sleep" "$HOME/bin/git"
-cat >"$HOME/bin/chromium" <<'MOCK'
-#!/bin/bash
-if [[ $mode == blank ]] && grep -q 'Could not confirm the change' frontend/src/App.jsx; then exit 0; fi
-echo 'type="email" type="password" Sign in securely'
-MOCK
-chmod +x "$HOME/bin/"*
-target="$HOME/quantumops/frontend/src/App.jsx"
-cp "$1" "$target"
-if mode=unhealthy bash release/frontend.sh; then exit 1; fi
-cmp "$1" "$target"
-if mode=blank bash release/frontend.sh; then exit 1; fi
-cmp "$1" "$target"
-mode=ok bash release/frontend.sh
-cmp "$candidate" "$target"
-if mode=ok bash release/frontend.sh; then exit 1; fi
-echo 'PASS rollback, success and drift refusal'
+chmod +x "$sandbox/bin/curl"
+export PATH="$sandbox/bin:$PATH" SSH_ORIGINAL_COMMAND=release-152d190
+cat "$dist/index.html" "$dist/assets/index-3xBmTUZb.js" "$dist/assets/index-B-QySnWs.css" | gzip -n | base64 -w0 | base64 -d | gzip -d > "$sandbox/payload"
+if mode=ok bash "$sandbox/deploy" </dev/null; then exit 1; fi
+if mode=fail bash "$sandbox/deploy" < "$sandbox/payload"; then exit 1; fi
+[[ $(readlink "$sandbox/live/current") == "$sandbox/old" ]]
+mode=ok bash "$sandbox/deploy" < "$sandbox/payload"
+cmp "$sandbox/live/current/index.html" "$dist/index.html"
+if mode=ok bash "$sandbox/deploy" < "$sandbox/payload"; then exit 1; fi
+echo 'PASS invalid input, rollback, publish, repeat refusal'
