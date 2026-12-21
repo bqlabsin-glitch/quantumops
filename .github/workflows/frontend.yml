@@ -1,7 +1,16 @@
 name: Release reviewed frontend
-run-name: BQ Labs production • PR 9 • 152d190
+run-name: BQ Labs ${{ inputs.mode || 'offline checks' }} • PR 9 • 152d190
 on:
+  push:
+    branches: [ops/10-mobile-release]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Choose connection check or approved release
+        type: choice
+        required: true
+        default: check
+        options: [check, deploy]
 permissions:
   contents: read
 concurrency:
@@ -9,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main' && github.repository == 'bqlabsin-glitch/quantumops' && github.event.repository.private == false
+    if: github.repository == 'bqlabsin-glitch/quantumops' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     outputs:
       bundle: ${{ steps.pack.outputs.bundle }}
@@ -54,6 +63,8 @@ jobs:
         run: |
           echo "bundle=$(cat index.html assets/index-3xBmTUZb.js assets/index-B-QySnWs.css | gzip -n | base64 -w0)" >> "$GITHUB_OUTPUT"
   publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'check' || inputs.mode == 'deploy')
+    name: Production • ${{ inputs.mode }}
     needs: verify
     environment: production
     runs-on: ubuntu-24.04
@@ -63,8 +74,9 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: release
-      - name: Request the fixed release and wait for health checks
+      - name: Run the selected operation
         env:
+          MODE: ${{ inputs.mode }}
           BUNDLE: ${{ needs.verify.outputs.bundle }}
           KEY: ${{ secrets.RELEASE_KEY }}
           PASSPHRASE: ${{ secrets.RELEASE_KEY_PASSPHRASE }}
@@ -77,4 +89,14 @@ jobs:
           source release/unlock.sh
           printf '%s\n' "$PIN" | tr -d '\r' > "$dir/hosts"
           unset PIN
-          printf %s "$BUNDLE" | base64 -d | gzip -d | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key.pub" "bhairav-deploy@$HOST" release-152d190
+          ssh_opts=(-T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15
+                    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key.pub")
+          if [[ "$MODE" == check ]]; then
+            rc=0
+            ssh "${ssh_opts[@]}" "bhairav-deploy@$HOST" test-connection </dev/null || rc=$?
+            [[ $rc == 2 ]] || { echo "Unexpected SSH result $rc"; exit 1; }
+            echo 'Helper rejected the test command as expected'
+            exit 0
+          fi
+          [[ "$MODE" == deploy && -n "$BUNDLE" ]] || exit 1
+          printf %s "$BUNDLE" | base64 -d | gzip -d | ssh "${ssh_opts[@]}" "bhairav-deploy@$HOST" release-152d190
