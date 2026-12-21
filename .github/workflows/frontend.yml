@@ -23,6 +23,19 @@ jobs:
         with:
           path: release-tools
           persist-credentials: false
+      - name: Check encrypted key authentication offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          ssh-keygen -q -t ed25519 -N synthetic-only -f "$tmp/test"
+          (
+            KEY=$(cat "$tmp/test")
+            PASSPHRASE=synthetic-only
+            source release-tools/release/unlock.sh
+            ssh-add -T "$tmp/test.pub"
+          )
       - working-directory: frontend
         run: |
           echo '6337b5781076fd0942c51c10f04e4eab097f804165f977e1bb7c30bf37417d70  src/App.jsx' | sha256sum -c -
@@ -46,20 +59,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: release
       - name: Request the fixed release and wait for health checks
         env:
           BUNDLE: ${{ needs.verify.outputs.bundle }}
           KEY: ${{ secrets.RELEASE_KEY }}
+          PASSPHRASE: ${{ secrets.RELEASE_KEY_PASSPHRASE }}
           HOST: ${{ secrets.RELEASE_HOST }}
           PIN: ${{ secrets.RELEASE_KNOWN_HOSTS }}
         run: |
           set -eu
           test -n "$KEY" && test -n "$PIN" || exit 1
           [[ "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
-          umask 077
-          dir=$(mktemp -d)
-          trap 'rm -rf "$dir"' EXIT
-          printf '%s\n' "$KEY" > "$dir/key"
-          printf '%s\n' "$PIN" > "$dir/hosts"
-          unset KEY PIN
-          printf %s "$BUNDLE" | base64 -d | gzip -d | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key" "bhairav-deploy@$HOST" release-152d190
+          source release/unlock.sh
+          printf '%s\n' "$PIN" | tr -d '\r' > "$dir/hosts"
+          unset PIN
+          printf %s "$BUNDLE" | base64 -d | gzip -d | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key.pub" "bhairav-deploy@$HOST" release-152d190

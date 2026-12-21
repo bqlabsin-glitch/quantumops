@@ -11,9 +11,11 @@ This release replaces only the Nginx-served frontend. No server checkout edits, 
 
        restrict,command="/usr/local/libexec/bqlabs-frontend"
 
-5. Configure production environment secrets RELEASE_HOST (verified port 22 hostname), RELEASE_KNOWN_HOSTS (hostname plus verified server public key from console) and RELEASE_KEY (dedicated private key only). Require Raj's approval, restrict to main, disable admin bypass. Never share credentials in chat, issues or logs. Review changes to main and confirm the target before approving.
+5. Configure production environment secrets RELEASE_HOST (verified port 22 hostname), RELEASE_KNOWN_HOSTS (hostname plus verified server public key from console), RELEASE_KEY (complete encrypted OpenSSH private key) and RELEASE_KEY_PASSPHRASE (its passphrase). Require Raj's approval, restrict to main, disable admin bypass. Never share credentials in chat, issues or logs. Review changes to main and confirm the target before approving.
 6. Test the layout on staging first. Run bash release/rehearse.sh /path/to/frontend/dist for a synthetic switch test. After the workflow reaches main use Actions → Release reviewed frontend → Run workflow on main. Confirm the fixed candidate and target before approval.
 
 ## Recovery
 
 The server compares HTTPS login HTML, JS and CSS with the tested files. Rendering is tested offline only. On failed checks it attempts to restore the original symlink. If interrupted, verify the active link and switch it back manually with a temporary link in live and mv -Tf. Verify login and the original assets. Preserve the old directory. Check real sign-in and affected screens after approval. Revoke the pilot key after use. Later releases need new pinned digests and separate approval.
+
+The offline job generates a disposable key to test signing before approval. Both production secrets are available together to the approved step. Review the exact workflow and unlock helper before approval. The temporary agent expires its key after 120 seconds and is stopped on exit.
