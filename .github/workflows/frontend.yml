@@ -1,0 +1,102 @@
+name: Release reviewed frontend
+run-name: BQ Labs ${{ inputs.mode || 'offline checks' }} • PR 9 • 152d190
+on:
+  push:
+    branches: [ops/10-mobile-release]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Choose connection check or approved release
+        type: choice
+        required: true
+        default: check
+        options: [check, deploy]
+permissions:
+  contents: read
+concurrency:
+  group: bqlabs-production
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'bqlabsin-glitch/quantumops' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    outputs:
+      bundle: ${{ steps.pack.outputs.bundle }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 152d190d78fcb78a11400d60706dda3da31f8493
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: release-tools
+          persist-credentials: false
+      - name: Check encrypted key authentication offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          ssh-keygen -q -t ed25519 -N synthetic-only -f "$tmp/test"
+          (
+            KEY=$(cat "$tmp/test")
+            PASSPHRASE=synthetic-only
+            source release-tools/release/unlock.sh
+            ssh-add -T "$tmp/test.pub"
+          )
+      - working-directory: frontend
+        run: |
+          echo '6337b5781076fd0942c51c10f04e4eab097f804165f977e1bb7c30bf37417d70  src/App.jsx' | sha256sum -c -
+          cp ../release-tools/release/package-lock.json .
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run build
+          python3 -m venv "$RUNNER_TEMP/qa"
+          source "$RUNNER_TEMP/qa/bin/activate"
+          pip install playwright==1.51.0
+          playwright install chromium
+          python tests/recovery.py
+          python ../release-tools/release/login.py
+          (cd ../release-tools && bash release/rehearse.sh ../frontend/dist)
+      - id: pack
+        working-directory: frontend/dist
+        run: |
+          echo "bundle=$(cat index.html assets/index-3xBmTUZb.js assets/index-B-QySnWs.css | gzip -n | base64 -w0)" >> "$GITHUB_OUTPUT"
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'check' || inputs.mode == 'deploy')
+    name: Production • ${{ inputs.mode }}
+    needs: verify
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: release
+      - name: Run the selected operation
+        env:
+          MODE: ${{ inputs.mode }}
+          BUNDLE: ${{ needs.verify.outputs.bundle }}
+          KEY: ${{ secrets.RELEASE_KEY }}
+          PASSPHRASE: ${{ secrets.RELEASE_KEY_PASSPHRASE }}
+          HOST: ${{ secrets.RELEASE_HOST }}
+          PIN: ${{ secrets.RELEASE_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          test -n "$KEY" && test -n "$PIN" || exit 1
+          [[ "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
+          source release/unlock.sh
+          printf '%s\n' "$PIN" | tr -d '\r' > "$dir/hosts"
+          unset PIN
+          ssh_opts=(-T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15
+                    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" -i "$dir/key.pub")
+          if [[ "$MODE" == check ]]; then
+            rc=0
+            ssh "${ssh_opts[@]}" "bhairav-deploy@$HOST" test-connection </dev/null || rc=$?
+            [[ $rc == 2 ]] || { echo "Unexpected SSH result $rc"; exit 1; }
+            echo 'Helper rejected the test command as expected'
+            exit 0
+          fi
+          [[ "$MODE" == deploy && -n "$BUNDLE" ]] || exit 1
+          printf %s "$BUNDLE" | base64 -d | gzip -d | ssh "${ssh_opts[@]}" "bhairav-deploy@$HOST" release-152d190
