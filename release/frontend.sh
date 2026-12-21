@@ -19,11 +19,16 @@ probe() {
   curl -fsS --max-time 6 "$origin/$1" -o "$work/served" &&
     cmp -s "$work/served" "$2"
 }
+verify_previous() {
+  probe quantum-ops/login "$old/index.html" &&
+    probe assets/index-eciBc2G9.js "$old/assets/index-eciBc2G9.js" &&
+    probe assets/index-B-QySnWs.css "$old/assets/index-B-QySnWs.css"
+}
 restore() {
   rc=$?
   trap - EXIT
   if ((changed)); then
-    switch_release "$old" && probe quantum-ops/login "$old/index.html" &&
+    switch_release "$old" && verify_previous &&
       echo 'Previous release restored' || echo 'Manual rollback verification required' >&2
     rc=1
   fi
@@ -34,7 +39,8 @@ restore() {
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
 grep -q '/assets/index-eciBc2G9.js' "$old/index.html"
-probe quantum-ops/login "$old/index.html"
+grep -q '/assets/index-B-QySnWs.css' "$old/index.html"
+verify_previous
 # Accept only the three reviewed files in fixed order, with no archive paths.
 timeout 40 python3 -c '
 import hashlib, pathlib, sys
