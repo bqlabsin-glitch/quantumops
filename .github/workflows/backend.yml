@@ -1,0 +1,82 @@
+name: Backend and database rehearsal
+on:
+  push:
+    branches: [ci/12-backend-rehearsal]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ops/**'
+      - 'quantumops/**'
+      - 'manage.py'
+      - 'requirements.txt'
+      - '.github/workflows/backend.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'bqlabsin-glitch/quantumops' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      POSTGRES_DB: quantumops_ci
+      POSTGRES_USER: postgres
+      POSTGRES_HOST: 127.0.0.1
+      DEBUG: 'True'
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install application dependencies
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/backend"
+          "$RUNNER_TEMP/backend/bin/python" -m pip install -q -r requirements.txt
+          echo "$RUNNER_TEMP/backend/bin" >> "$GITHUB_PATH"
+      - name: Start a disposable PostgreSQL 16 instance
+        run: |
+          set -euo pipefail
+          export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --detach --rm --name qa-db --tmpfs /var/lib/postgresql/data \
+            -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:16
+          port=$(docker port qa-db 5432/tcp | cut -d: -f2)
+          [[ "$port" =~ ^[0-9]+$ ]]
+          echo "POSTGRES_PORT=$port" >> "$GITHUB_ENV"
+          echo "POSTGRES_PASSWORD=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+          for attempt in {1..45}; do
+            docker exec qa-db pg_isready -h 127.0.0.1 -U postgres -d quantumops_ci && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: Check models and apply migrations to empty CI database
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --plan
+          python manage.py migrate --noinput
+          python manage.py migrate --check
+      - name: Run Django tests
+        run: python manage.py test --noinput --verbosity 2
+      - name: Restore a synthetic record and compare migration history
+        run: |
+          set -euo pipefail
+          python manage.py shell -c "from ops.models import Organization; Organization.objects.create(name='Synthetic rehearsal', slug='recovery-check')"
+          docker exec qa-db pg_dump -U postgres -Fc quantumops_ci > "$RUNNER_TEMP/qa.dump"
+          docker exec qa-db createdb -U postgres quantumops_restored
+          docker exec -i qa-db pg_restore -U postgres --exit-on-error --single-transaction -d quantumops_restored < "$RUNNER_TEMP/qa.dump"
+          for db in quantumops_ci quantumops_restored; do
+            docker exec qa-db psql -XAt -U postgres -d "$db" -v ON_ERROR_STOP=1 \
+              -c 'SELECT app, name FROM django_migrations ORDER BY app, name' > "$RUNNER_TEMP/$db"
+          done
+          test -s "$RUNNER_TEMP/quantumops_ci"
+          cmp "$RUNNER_TEMP/quantumops_ci" "$RUNNER_TEMP/quantumops_restored"
+          export POSTGRES_DB=quantumops_restored
+          python manage.py migrate --check
+          python manage.py shell -c "from django.db import connection; from ops.models import Organization; assert connection.settings_dict['NAME']=='quantumops_restored'; assert Organization.objects.get(slug='recovery-check').name=='Synthetic rehearsal'"
+      - name: Remove disposable database and local dump
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/qa.dump" "$RUNNER_TEMP/quantumops_ci" "$RUNNER_TEMP/quantumops_restored"
+          docker rm -f qa-db || true
